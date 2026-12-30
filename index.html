@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0b0d">
+  <meta name="description" content="A private watch room for two. Share your screen and audio with her phone, in the quality you see.">
+  <title>Reelroom — Watch together</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body class="route-home">
+
+  <!-- Icon sprite -->
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-brand" viewBox="0 0 32 32"><rect x="3" y="6.5" width="26" height="19" rx="4.5"/><path d="M13 12.2l6.5 3.8-6.5 3.8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.5V6a3 3 0 0 0-5.7-1.3"/><path d="M5.5 11a6.5 6.5 0 0 0 10.9 4.8M18.5 11a6.4 6.4 0 0 1-.5 2.5M12 17.5V21M8.5 21h7M4 4l16 16"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3"/></symbol>
+    <symbol id="i-video-off" viewBox="0 0 24 24"><path d="M10.2 6h3.3A2.5 2.5 0 0 1 16 8.5V10l5-2.5v9l-5-2.5v1a2.5 2.5 0 0 1-2.5 2.5H5.5A2.5 2.5 0 0 1 3 15V8.5A2.5 2.5 0 0 1 5.5 6"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a7.7 7.7 0 0 1 0 11"/></symbol>
+    <symbol id="i-volume-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></symbol>
+    <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M18 12H9"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5l11 6.5-11 6.5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.2v.3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.3"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  </svg>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <header id="globalHeader" class="site-header">
+    <button class="brand" type="button" data-home aria-label="Reelroom home">
+      <svg class="brand-svg" aria-hidden="true"><use href="#i-brand"></use></svg>
+      <span>Reelroom</span>
+    </button>
+    <span id="headerHomeNote" class="header-home-note">A private watch room for two</span>
+    <div id="roomTools" class="room-tools" hidden>
+      <span class="room-code-chip"><span>Room</span> <strong id="roomCodeText">ABC123</strong></span>
+      <button id="headerCopyBtn" class="btn btn-small btn-ghost" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+        <span id="headerCopyLabel">Copy link</span>
+      </button>
+      <span id="statusPill" class="status-pill" data-tone="waiting"><i></i><span id="statusText">Connecting…</span></span>
+    </div>
+  </header>
+
+  <main id="mainContent">
+
+    <!-- HOME -->
+    <section id="viewHome" class="view view-home" aria-label="Welcome">
+      <div class="home-wrap">
+        <div class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="eyebrow-line"></span> A private screening room for two</p>
+            <h1>Your screen.<br><em>Her screen.</em><br>Same moment.</h1>
+            <p class="hero-lede">Share a movie from your laptop and watch it live on her phone — in the quality you see, with sound. Straight from browser to browser.</p>
+            <ul class="hero-points">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> Original quality, up to 60 fps</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> Optional camera &amp; mic, both ways</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> No account, no app, nothing stored</li>
+            </ul>
+          </div>
+
+          <div class="start-card card">
+            <p class="card-kicker">Start watching</p>
+            <button id="createBtn" class="btn btn-primary btn-large btn-block" type="button">
+              <span>Create a room</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+            <p id="createNote" class="field-note" hidden>Hosting needs desktop Chrome or Edge. To watch, open a room link on your phone.</p>
+            <div class="or-divider"><span>or join with a code</span></div>
+            <form id="joinForm" class="join-form" novalidate>
+              <label for="joinCode" class="field-label">Room code</label>
+              <div class="join-row">
+                <input id="joinCode" class="code-input" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" placeholder="ABC123" aria-describedby="joinError">
+                <button class="btn btn-secondary" type="submit">Join room</button>
+              </div>
+              <p id="joinError" class="field-error" role="alert"></p>
+            </form>
+            <p class="card-foot">Nothing is recorded. The video goes straight from your laptop to her phone.</p>
+          </div>
+        </div>
+
+        <section class="steps" aria-label="How it works">
+          <div class="step">
+            <span class="step-num">01</span>
+            <h2>Make a room</h2>
+            <p>Create a room and send her the link. No sign-up, no downloads.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">02</span>
+            <h2>Share your screen</h2>
+            <p>Pick the movie tab or your whole screen — and tick <strong>Share audio</strong> in the picker.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">03</span>
+            <h2>Press play</h2>
+            <p>She opens the link on her phone, taps once, and sees and hears exactly what you do.</p>
+          </div>
+        </section>
+
+        <section class="good-to-know card" aria-label="Good to know">
+          <div class="know-icon" aria-hidden="true"><svg class="icon"><use href="#i-info"></use></svg></div>
+          <div>
+            <h2>Good to know</h2>
+            <p>Local movies and most streaming sites work by sharing the browser tab. <strong>DRM-protected services</strong> (Netflix, Prime Video, Disney+, and similar) usually block screen capture and show black — that is enforced by the browser, not this site.</p>
+          </div>
+        </section>
+
+        <footer class="site-footer">Reelroom · Built for two · Best with desktop Chrome or Edge, and Chrome on Android for viewing.</footer>
+      </div>
+    </section>
+
+    <!-- ROOM -->
+    <section id="viewRoom" class="view view-room" aria-label="Watch room" hidden>
+
+      <!-- Host: before sharing -->
+      <div id="hostLobby" class="room-panel" hidden>
+        <div class="lobby-card card">
+          <p class="eyebrow">You're hosting</p>
+          <h2 class="lobby-title">Room <span id="hostLobbyCode" class="mono">ABC123</span></h2>
+          <p class="lobby-lede">Send this link to her. Once she opens it on her phone, share the screen with the movie.</p>
+
+          <div class="copy-row">
+            <input id="hostLinkInput" class="link-input" type="text" readonly aria-label="Invite link">
+            <button id="copyLinkBtn" class="btn btn-secondary" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg>
+              <span id="copyLinkLabel">Copy link</span>
+            </button>
+          </div>
+
+          <div id="hostLobbyStatus" class="host-lobby-status" data-tone="waiting" role="status" aria-live="polite">
+            <i></i><span id="hostLobbyStatusText">Opening room…</span>
+          </div>
+
+          <button id="shareBtn" class="btn btn-primary btn-large btn-block btn-share" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-screen"></use></svg>
+            <span id="shareBtnText">Share screen &amp; audio</span>
+          </button>
+          <p id="browserWarning" class="inline-warning" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <span>Screen sharing needs desktop Chrome or Edge.</span>
+          </p>
+
+          <ol class="mini-steps">
+            <li><span>1</span><p>Pick the browser tab with the streaming site, or <strong>Entire screen</strong> for VLC and local files.</p></li>
+            <li><span>2</span><p>Tick <strong>Share audio</strong> (or <strong>Share system audio</strong>) in the picker.</p></li>
+            <li><span>3</span><p>Keep this tab open and press play. Your camera and mic stay off until you turn them on.</p></li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- Host: sharing -->
+      <div id="hostStage" class="host-stage" hidden>
+        <video id="hostPreview" class="host-preview" autoplay playsinline muted></video>
+        <div class="host-overlay">
+          <div class="host-top">
+            <span class="preview-pill"><i></i> Your screen preview</span>
+            <div id="hostViewerTile" class="camera-tile host-tile" hidden>
+              <video id="hostViewerVideo" autoplay playsinline></video>
+              <div id="hostViewerPlaceholder" class="tile-placeholder">
+                <svg class="icon" aria-hidden="true"><use href="#i-video-off"></use></svg>
+                <span>Her camera is off</span>
+              </div>
+              <button id="muteViewerBtn" class="tile-button" type="button" aria-label="Mute her microphone" title="Mute her">
+                <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="host-bottom">
+            <div id="hostNoAudioNotice" class="stage-notice is-warning" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+              <span>No audio was captured. Stop sharing, click <strong>Share screen &amp; audio</strong> again, and tick <strong>Share audio</strong> in the picker.</span>
+            </div>
+            <div id="hostViewerNotice" class="stage-notice" data-tone="info" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+              <span id="hostViewerNoticeText"></span>
+            </div>
+
+            <div class="host-dock">
+              <div class="host-dock-info">
+                <span id="hostDockStatus" class="dock-status" data-state="waiting"><i></i><span id="hostDockLabel">Waiting for viewer</span></span>
+                <span id="hostQuality" class="quality-text">Connecting…</span>
+                <span id="hostAudioPill" class="mini-pill">Audio on</span>
+              </div>
+              <div class="control-row">
+                <button id="hostMicBtn" class="control-btn" type="button" aria-pressed="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
+                  <span>Mic</span>
+                </button>
+                <button id="hostCameraBtn" class="control-btn" type="button" aria-pressed="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-video"></use></svg>
+                  <span>Camera</span>
+                </button>
+                <button id="hostStopBtn" class="btn btn-danger" type="button">
+                  <svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg>
+                  <span>Stop sharing</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Viewer: connecting / waiting / reconnecting / error -->
+      <div id="viewerPanel" class="room-panel" hidden>
+        <div id="viewerCard" class="lobby-card card viewer-card" data-mode="loading" role="status" aria-live="polite">
+          <div class="card-visual" aria-hidden="true">
+            <span class="spinner"></span>
+            <svg class="icon visual-screen"><use href="#i-screen"></use></svg>
+            <svg class="icon visual-error"><use href="#i-alert"></use></svg>
+          </div>
+          <p class="eyebrow" id="viewerEyebrow">Room ABC123</p>
+          <h2 id="viewerTitle">Joining room…</h2>
+          <p id="viewerText" class="lobby-lede">Looking for the host. This only takes a second.</p>
+          <div id="viewerErrorActions" class="viewer-actions" hidden>
+            <button id="viewerRetryBtn" class="btn btn-primary" type="button">Try again</button>
+            <button class="btn btn-ghost" type="button" data-home>Back home</button>
+          </div>
+          <p class="viewer-tip" id="viewerTip">Tip: keep this page open — the movie starts the moment they share.</p>
+        </div>
+      </div>
+
+    </section>
+  </main>
+
+  <!-- Viewer: watching overlay -->
+  <section id="viewerStage" class="viewer-stage" aria-label="Movie player" hidden>
+    <video id="viewerMovie" class="viewer-movie" playsinline preload="auto"></video>
+
+    <div id="viewerBuffering" class="viewer-buffering" hidden>
+      <span class="spinner"></span>
+      <span id="viewerBufferingText">Tuning in…</span>
+    </div>
+
+    <div id="viewerHostCameraTile" class="camera-tile viewer-tile" hidden>
+      <video id="viewerHostCam" autoplay playsinline muted></video>
+      <div id="viewerHostCamPlaceholder" class="tile-placeholder">
+        <svg class="icon" aria-hidden="true"><use href="#i-video-off"></use></svg>
+        <span>Host's camera is off</span>
+      </div>
+    </div>
+
+    <button id="tapOverlay" class="tap-overlay" type="button" hidden>
+      <span class="tap-play"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+      <strong>Tap to watch</strong>
+      <span>Sound turns on after you tap.</span>
+    </button>
+
+    <header class="viewer-top">
+      <span class="brand brand-static">
+        <svg class="brand-svg" aria-hidden="true"><use href="#i-brand"></use></svg>
+        <span>Reelroom</span>
+      </span>
+      <div class="viewer-meta">
+        <span id="viewerLivePill" class="live-pill" data-state="connecting"><i></i><span id="viewerLiveText">Connecting</span></span>
+        <span id="viewerQuality" class="quality-text">Connecting…</span>
+      </div>
+    </header>
+
+    <div id="viewerNoAudioNotice" class="stage-notice viewer-no-audio" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+      <span>The host isn't sharing audio. Ask them to share again with <strong>Share audio</strong> ticked.</span>
+    </div>
+
+    <div class="viewer-bottom">
+      <div id="viewerControls" class="viewer-controls" role="group" aria-label="Watch controls">
+        <button id="viewerCamBtn" class="control-btn" type="button" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-video"></use></svg>
+          <span>Camera</span>
+        </button>
+        <button id="viewerMicBtn" class="control-btn" type="button" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg>
+          <span>Mic</span>
+        </button>
+        <button id="viewerMuteBtn" class="control-btn" type="button" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
+          <span>Sound</span>
+        </button>
+        <button id="viewerFullscreenBtn" class="control-btn" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-maximize"></use></svg>
+          <span>Fullscreen</span>
+        </button>
+        <button id="viewerLeaveBtn" class="control-btn control-leave" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-leave"></use></svg>
+          <span>Leave</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <audio id="viewerHostVoice" autoplay></audio>
+
+  <script src="./vendor/peerjs.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

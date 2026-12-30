@@ -6,6 +6,8 @@ Reelroom is a tiny watch-together site for two people. You share a movie from yo
 
 No accounts, no chat, no downloads, nothing stored. The video travels straight from browser to browser (peer-to-peer WebRTC) at the original resolution — up to 60 fps, high bitrate, stereo sound.
 
+**Live site:** https://zenithregmi.github.io/reelroom/ (GitHub Pages; source in the `gh-pages` branch).
+
 ---
 
 ## What you need
@@ -16,8 +18,8 @@ No accounts, no chat, no downloads, nothing stored. The video travels straight f
 | Browser | Desktop **Chrome** or **Edge** | **Chrome** on Android (or a Chromium browser) |
 | Extras | Nothing to install | Nothing to install |
 
-- Reelroom must be served over **HTTPS** on the real internet (Netlify does this for you). Browsers only allow screen capture and camera/mic on secure origins. `http://localhost` is also treated as secure for local development.
-- Both people need an internet connection. For the best quality, being on the same Wi-Fi is ideal, but it is not required — the connection falls back to a TURN relay when a direct path is impossible.
+- Reelroom must be served over **HTTPS** on the real internet (Netlify and GitHub Pages do this for you). Browsers only allow screen capture and camera/mic on secure origins. `http://localhost` is also treated as secure for local development.
+- Both people need an internet connection. For the best quality, being on the same Wi-Fi is ideal, but it is not required when a TURN relay is configured — the connection then falls back to TURN when a direct path is impossible.
 
 ## Using it
 
@@ -68,7 +70,13 @@ Signalling uses the free public PeerJS cloud (`0.peerjs.com`) and is configured 
 
 The TURN API token stays server-side; the browser only ever receives short-lived credentials.
 
-## Deploy to Netlify
+## Deploy
+
+### GitHub Pages (current live site)
+
+The live site at https://zenithregmi.github.io/reelroom/ is served from the `gh-pages` branch, which contains the static contents of `public/` with `index.html` at its root. Update it by publishing the contents of `public/` to `gh-pages` (for example with `git subtree push --prefix public origin gh-pages` from the full project repo, or by copying the files into a `gh-pages` branch). GitHub Pages is static-only: it does not run `netlify/functions/turn.js`, so `/api/turn` is absent and the app uses its STUN fallback. For a TURN relay, deploy the full project to Netlify as below.
+
+### Netlify
 
 The repo is a static site plus one serverless function. There is no build step.
 

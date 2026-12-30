@@ -1,0 +1,15 @@
+{
+  "name": "reelroom",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reelroom — a private two-person watch-together room. Share a screen and audio browser-to-browser in original quality.",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "start": "node scripts/dev-server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

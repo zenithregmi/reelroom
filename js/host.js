@@ -2,15 +2,17 @@
 // RTCPeerConnection and every host control. One `host` object per room visit.
 
 import {
+  APP_RELEASE,
   BITRATE,
   cameraErrorMessage,
   computeBitrate,
   formatQuality,
   getOutboundVideoStat,
+  hasTurnServer,
   hostPeerId,
   micErrorMessage,
   preferOpusStereo,
-} from './core.js';
+} from './core.js?v=6';
 import {
   applyCodecPreferences,
   captureCamera,
@@ -20,8 +22,8 @@ import {
   tuneAudioSender,
   tuneCameraSender,
   tuneScreenSender,
-} from './rtc.js';
-import { $, destroyPeer, inviteLink, sendMsg, setIcon, setPill, toast, updateQualityText } from './ui.js';
+} from './rtc.js?v=6';
+import { $, destroyPeer, inviteLink, sendMsg, setIcon, setPill, toast, updateQualityText } from './ui.js?v=6';
 
 const els = {
   viewHome: $('viewHome'),
@@ -51,6 +53,7 @@ const els = {
   hostNoAudioNotice: $('hostNoAudioNotice'),
   hostViewerNotice: $('hostViewerNotice'),
   hostViewerNoticeText: $('hostViewerNoticeText'),
+  hostDiag: $('hostDiag'),
   hostDockStatus: $('hostDockStatus'),
   hostDockLabel: $('hostDockLabel'),
   hostQuality: $('hostQuality'),
@@ -102,6 +105,7 @@ export function startHost(code, getIceServers) {
     tx: null,
     iceQueue: [],
     pcDisconnectTimer: null,
+    pcConnectTimer: null,
 
     camStream: null,
     camTrack: null,
@@ -128,11 +132,14 @@ export function startHost(code, getIceServers) {
       offers: 0,
       offerErrors: [],
       answerErrors: [],
+      peerErrors: [],
+      iceErrors: [],
       pcStates: [],
       iceStates: [],
       localCandidates: {},
       remoteCandidates: {},
       autoRestarts: [],
+      hadTurn: false,
       lastStats: '',
     },
   };
@@ -145,6 +152,7 @@ export function startHost(code, getIceServers) {
     .then((servers) => {
       if (!h.active) return;
       h.iceServers = servers;
+      h.diag.hadTurn = hasTurnServer(servers);
       startHostPeer(h);
     })
     .catch(() => {
@@ -164,6 +172,8 @@ export function destroyHost(h) {
   h.peerRestartTimer = null;
   clearTimeout(h.pcDisconnectTimer);
   h.pcDisconnectTimer = null;
+  clearTimeout(h.pcConnectTimer);
+  h.pcConnectTimer = null;
   const conn = h.viewerConn;
   h.viewerConn = null;
   try {
@@ -236,6 +246,7 @@ function startHostPeer(h) {
 
   peer.on('error', (err) => {
     if (h.peer !== peer || !h.active) return;
+    recordHostPeerError(h, err);
     const type = String(err?.type || '');
     if (type === 'unavailable-id') {
       signalDown(h, peer, 'This room is already open somewhere else. Retrying…', 2000);
@@ -337,11 +348,16 @@ function promoteViewer(h, conn) {
   const previous = h.viewerConn;
   if (previous && previous !== conn) {
     h.viewerConn = null;
-    try {
-      previous.close();
-    } catch {
-      /* ignore */
-    }
+    // Tell the old tab it was replaced so it stops retrying and does not
+    // kick the new tab back in an endless loop.
+    sendMsg(previous, { type: 'replaced' });
+    setTimeout(() => {
+      try {
+        previous.close();
+      } catch {
+        /* ignore */
+      }
+    }, 250);
   }
   h.connectFailed = false;
   h.diag.autoRestarts = [];
@@ -418,6 +434,21 @@ function recordHostDiag(h, text) {
   }
 }
 
+function recordHostPeerError(h, error) {
+  const text = `${error?.type || error?.name || 'error'}: ${error?.message || String(error || '')}`.slice(0, 220);
+  h.diag.peerErrors.push(text);
+  if (h.diag.peerErrors.length > 6) h.diag.peerErrors.shift();
+  recordHostDiag(h, `signalling error: ${text}`);
+}
+
+function recordHostIceError(h, event) {
+  const text = `${event?.errorCode ?? '?'} ${event?.errorText || ''} ${event?.url || ''}`.trim().slice(0, 220);
+  if (!text) return;
+  h.diag.iceErrors.push(text);
+  if (h.diag.iceErrors.length > 6) h.diag.iceErrors.shift();
+  recordHostDiag(h, `ice server error: ${text}`);
+}
+
 function recordHostCandidate(h, candidate, side) {
   const raw = typeof candidate === 'string' ? candidate : candidate?.candidate || '';
   const match = /\btyp\s+(\w+)/.exec(raw);
@@ -474,9 +505,13 @@ function formatHostDiagShort(h) {
 function formatHostDiag(h) {
   const diag = h.diag;
   const lines = [];
+  lines.push(`build ${APP_RELEASE} · secure ${window.isSecureContext} · turn ${diag.hadTurn ? 'yes' : 'no'}`);
+  lines.push(`device: ${navigator.userAgent}`);
   lines.push(`offers: ${diag.offers}`);
   if (diag.offerErrors.length) lines.push(`offer errors: ${diag.offerErrors.slice(-2).join(' | ')}`);
   if (diag.answerErrors.length) lines.push(`answer errors: ${diag.answerErrors.slice(-2).join(' | ')}`);
+  if (diag.peerErrors.length) lines.push(`signalling errors: ${diag.peerErrors.slice(-3).join(' | ')}`);
+  if (diag.iceErrors.length) lines.push(`ice server errors: ${diag.iceErrors.slice(-3).join(' | ')}`);
   lines.push(`pc states: ${diag.pcStates.slice(-8).join(' → ') || 'none'}`);
   lines.push(`ice states: ${diag.iceStates.slice(-8).join(' → ') || 'none'}`);
   lines.push(
@@ -596,6 +631,9 @@ async function createHostOffer(h, { auto = false } = {}) {
     recordHostCandidate(h, event.candidate, 'local');
     sendMsg(conn, { type: 'ice', gen, from: 'host', candidate: event.candidate.toJSON() });
   };
+  pc.onicecandidateerror = (event) => {
+    if (h.pc === pc) recordHostIceError(h, event);
+  };
   pc.onconnectionstatechange = () => handleHostPcState(h, pc);
   pc.oniceconnectionstatechange = () => {
     if (h.pc !== pc) return;
@@ -634,6 +672,14 @@ async function createHostOffer(h, { auto = false } = {}) {
     hasAudio: Boolean(audioTrack),
   });
   sendMsg(conn, { type: 'host-media', cameraOn: Boolean(h.camTrack), micOn: Boolean(h.micTrack) });
+  clearTimeout(h.pcConnectTimer);
+  h.pcConnectTimer = setTimeout(() => {
+    h.pcConnectTimer = null;
+    if (!h.active || h.pc !== pc || pc.connectionState === 'connected') return;
+    captureHostPcStats(h, pc);
+    recordHostDiag(h, `connection timed out after 15s (pc ${pc.connectionState}, ice ${pc.iceConnectionState})`);
+    retryHostOffer(h, pc);
+  }, 15000);
   refreshHostChrome(h);
 }
 
@@ -670,6 +716,8 @@ function handleHostPcState(h, pc) {
   if (state === 'connected') {
     clearTimeout(h.pcDisconnectTimer);
     h.pcDisconnectTimer = null;
+    clearTimeout(h.pcConnectTimer);
+    h.pcConnectTimer = null;
     if (!h.statsTimer) startHostStats(h, pc);
   } else if (state === 'disconnected') {
     captureHostPcStats(h, pc);
@@ -693,6 +741,8 @@ function handleHostPcState(h, pc) {
 function closeHostPc(h, { stopDeviceMedia = false, resetViewerState = false } = {}) {
   clearTimeout(h.pcDisconnectTimer);
   h.pcDisconnectTimer = null;
+  clearTimeout(h.pcConnectTimer);
+  h.pcConnectTimer = null;
   stopHostStats(h);
   const pc = h.pc;
   h.pc = null;
@@ -704,6 +754,7 @@ function closeHostPc(h, { stopDeviceMedia = false, resetViewerState = false } = 
   h.qualityText = '';
   if (pc) {
     pc.onicecandidate = null;
+    pc.onicecandidateerror = null;
     pc.onconnectionstatechange = null;
     pc.oniceconnectionstatechange = null;
     pc.ontrack = null;
@@ -835,6 +886,10 @@ function setupHostDom(h) {
   els.hostViewerPlaceholder.hidden = true;
   els.hostNoAudioNotice.hidden = true;
   els.hostViewerNotice.hidden = true;
+  if (els.hostDiag) {
+    els.hostDiag.hidden = true;
+    els.hostDiag.textContent = '';
+  }
   els.hostQuality.textContent = '—';
   els.browserWarning.hidden = canHost();
   els.hostMicBtn.disabled = true;
@@ -928,11 +983,20 @@ function refreshHostStageUi(h) {
     els.hostViewerNotice.hidden = false;
   } else if (h.sharing && viewer && !connected) {
     els.hostViewerNoticeText.textContent = h.connectFailed
-      ? `Couldn't start the video connection. Stop sharing and share again. Details: ${formatHostDiagShort(h)}`
+      ? "Couldn't start the video connection. Stop sharing and share again. Details are shown below."
       : 'Connecting to her phone…';
     els.hostViewerNotice.hidden = false;
   } else {
     els.hostViewerNotice.hidden = true;
+  }
+
+  if (h.connectFailed && viewer && els.hostDiag) {
+    const detail = formatHostDiag(h);
+    if (els.hostDiag.textContent !== detail) els.hostDiag.textContent = detail;
+    els.hostDiag.hidden = false;
+  } else if (els.hostDiag) {
+    els.hostDiag.hidden = true;
+    els.hostDiag.textContent = '';
   }
 
   let quality = '—';
@@ -986,6 +1050,10 @@ function showHostLobby(h) {
   els.hostStage.hidden = true;
   els.viewerPanel.hidden = true;
   els.viewerStage.hidden = true;
+  if (els.hostDiag) {
+    els.hostDiag.hidden = true;
+    els.hostDiag.textContent = '';
+  }
 }
 
 /* -------------------------------------------------------------------------- */

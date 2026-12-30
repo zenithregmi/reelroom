@@ -1,6 +1,6 @@
 // Capture + RTCPeerConnection tuning helpers. No app state lives here.
 
-import { BITRATE } from './core.js';
+import { BITRATE } from './core.js?v=6';
 
 export function stopStream(stream) {
   if (!stream) return;

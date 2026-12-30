@@ -63,6 +63,9 @@ const els = {
   viewerStage: $('viewerStage'),
 };
 
+const MAX_HOST_AUTO_OFFERS = 5;
+const HOST_AUTO_OFFER_WINDOW_MS = 15000;
+
 const canHost = () => typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
 function readViewerMuted() {
@@ -91,6 +94,7 @@ export function startHost(code, getIceServers) {
     screenStream: null,
     screenHasAudio: false,
     startingShare: false,
+    connectFailed: false,
 
     gen: 0,
     pc: null,
@@ -116,6 +120,21 @@ export function startHost(code, getIceServers) {
     statsPrevFrames: null,
     lastBps: null,
     qualityText: '',
+
+    // Connection diagnostics (shown only if the media connection keeps failing)
+    diag: {
+      startedAt: performance.now(),
+      events: [],
+      offers: 0,
+      offerErrors: [],
+      answerErrors: [],
+      pcStates: [],
+      iceStates: [],
+      localCandidates: {},
+      remoteCandidates: {},
+      autoRestarts: [],
+      lastStats: '',
+    },
   };
 
   setupHostDom(h);
@@ -324,6 +343,8 @@ function promoteViewer(h, conn) {
       /* ignore */
     }
   }
+  h.connectFailed = false;
+  h.diag.autoRestarts = [];
   h.viewerConn = conn;
   // A fresh viewer starts with camera/mic off on both sides.
   closeHostPc(h, { stopDeviceMedia: true, resetViewerState: true });
@@ -334,6 +355,8 @@ function promoteViewer(h, conn) {
 function viewerLeft(h) {
   const conn = h.viewerConn;
   h.viewerConn = null;
+  h.connectFailed = false;
+  h.diag.autoRestarts = [];
   try {
     conn?.close();
   } catch {
@@ -356,6 +379,7 @@ function handleViewerSignal(h, conn, msg) {
       if (msg.from && msg.from !== 'viewer') return;
       const pc = h.pc;
       if (!pc || msg.gen !== h.pcGen || !msg.candidate) return;
+      recordHostCandidate(h, msg.candidate, 'remote');
       if (!pc.remoteDescription) {
         h.iceQueue.push({ gen: msg.gen, candidate: msg.candidate });
         return;
@@ -380,10 +404,124 @@ function handleViewerSignal(h, conn, msg) {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Diagnostics                                                                */
+/* -------------------------------------------------------------------------- */
+
+function recordHostDiag(h, text) {
+  const diag = h.diag;
+  diag.events.push({ at: Math.round(performance.now() - diag.startedAt), text });
+  if (diag.events.length > 60) diag.events.shift();
+  try {
+    console.debug(`[reelroom:host] ${text}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+function recordHostCandidate(h, candidate, side) {
+  const raw = typeof candidate === 'string' ? candidate : candidate?.candidate || '';
+  const match = /\btyp\s+(\w+)/.exec(raw);
+  const type = match ? match[1] : 'unknown';
+  const bucket = side === 'local' ? h.diag.localCandidates : h.diag.remoteCandidates;
+  bucket[type] = (bucket[type] || 0) + 1;
+}
+
+function formatHostCandidateCounts(bucket) {
+  const entries = Object.entries(bucket || {});
+  return entries.length ? entries.map(([type, count]) => `${type}:${count}`).join(' ') : 'none';
+}
+
+function captureHostPcStats(h, pc) {
+  if (!pc?.getStats) return;
+  pc.getStats()
+    .then((report) => {
+      if (!h.active) return;
+      const candidates = new Map();
+      const pairs = [];
+      report.forEach((stat) => {
+        if (stat.type === 'local-candidate' || stat.type === 'remote-candidate') {
+          candidates.set(
+            stat.id,
+            `${stat.type === 'local-candidate' ? 'L' : 'R'}:${stat.candidateType || '?'}:${stat.protocol || '?'}`,
+          );
+        }
+      });
+      report.forEach((stat) => {
+        if (stat.type !== 'candidate-pair') return;
+        const local = candidates.get(stat.localCandidateId) || '?';
+        const remote = candidates.get(stat.remoteCandidateId) || '?';
+        pairs.push(`${stat.state || '?'}${stat.nominated ? '*' : ''}(${local}<->${remote})`);
+      });
+      h.diag.lastStats = pairs.length ? `pairs ${pairs.slice(0, 6).join(', ')}` : 'no candidate pairs yet';
+    })
+    .catch(() => {});
+}
+
+function formatHostDiagShort(h) {
+  const diag = h.diag;
+  const parts = [];
+  if (diag.pcStates.length) parts.push(`pc ${diag.pcStates.slice(-6).join('→')}`);
+  if (diag.iceStates.length) parts.push(`ice ${diag.iceStates.slice(-6).join('→')}`);
+  parts.push(
+    `candidates L ${formatHostCandidateCounts(diag.localCandidates)} / R ${formatHostCandidateCounts(diag.remoteCandidates)}`,
+  );
+  if (diag.offerErrors.length) parts.push(`offer ${diag.offerErrors.at(-1)}`);
+  if (diag.answerErrors.length) parts.push(`answer ${diag.answerErrors.at(-1)}`);
+  if (diag.lastStats) parts.push(`stats ${diag.lastStats}`);
+  return parts.join(' · ');
+}
+
+function formatHostDiag(h) {
+  const diag = h.diag;
+  const lines = [];
+  lines.push(`offers: ${diag.offers}`);
+  if (diag.offerErrors.length) lines.push(`offer errors: ${diag.offerErrors.slice(-2).join(' | ')}`);
+  if (diag.answerErrors.length) lines.push(`answer errors: ${diag.answerErrors.slice(-2).join(' | ')}`);
+  lines.push(`pc states: ${diag.pcStates.slice(-8).join(' → ') || 'none'}`);
+  lines.push(`ice states: ${diag.iceStates.slice(-8).join(' → ') || 'none'}`);
+  lines.push(
+    `candidates: local ${formatHostCandidateCounts(diag.localCandidates)}; remote ${formatHostCandidateCounts(diag.remoteCandidates)}`,
+  );
+  lines.push(`auto restarts (15s window): ${diag.autoRestarts.length}`);
+  if (diag.lastStats) lines.push(`stats: ${diag.lastStats}`);
+  if (diag.events.length) {
+    lines.push(
+      `events: ${diag.events
+        .slice(-10)
+        .map((event) => `+${(event.at / 1000).toFixed(1)}s ${event.text}`)
+        .join(' | ')}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function retryHostOffer(h, pc) {
+  if (!h.active || h.pc !== pc || !h.sharing || !h.viewerConn || h.viewerConn.open === false) return;
+  if (pc.connectionState === 'connected') return;
+  const now = performance.now();
+  h.diag.autoRestarts = h.diag.autoRestarts.filter((at) => now - at < HOST_AUTO_OFFER_WINDOW_MS);
+  h.diag.autoRestarts.push(now);
+  if (h.diag.autoRestarts.length > MAX_HOST_AUTO_OFFERS) {
+    h.connectFailed = true;
+    recordHostDiag(h, 'stopped automatic offers after repeated failures');
+    const detail = formatHostDiag(h);
+    try {
+      console.error(`[reelroom:host] media connection failed\n${detail}`);
+    } catch {
+      /* ignore */
+    }
+    refreshHostChrome(h);
+    return;
+  }
+  recordHostDiag(h, `automatic restart #${h.diag.autoRestarts.length} (pc ${pc.connectionState})`);
+  createHostOffer(h, { auto: true });
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Media connection                                                           */
 /* -------------------------------------------------------------------------- */
 
-async function createHostOffer(h) {
+async function createHostOffer(h, { auto = false } = {}) {
   if (!h.active || !h.sharing || !h.screenStream) return;
   const conn = h.viewerConn;
   if (!conn || conn.open === false) return;
@@ -391,9 +529,15 @@ async function createHostOffer(h) {
   const screenVideo = screen.getVideoTracks()[0];
   if (!screenVideo || screenVideo.readyState === 'ended') return;
 
+  if (!auto) {
+    h.connectFailed = false;
+    h.diag.autoRestarts = [];
+  }
   closeHostPc(h, { stopDeviceMedia: false, resetViewerState: false });
   const gen = ++h.gen;
   h.pcGen = gen;
+  h.diag.offers += 1;
+  recordHostDiag(h, `offer #${h.diag.offers} gen ${gen}${auto ? ' (auto)' : ''} audio=${Boolean(screen.getAudioTracks().length)}`);
 
   let pc;
   try {
@@ -401,7 +545,10 @@ async function createHostOffer(h) {
       iceServers: h.iceServers || undefined,
       bundlePolicy: 'max-bundle',
     });
-  } catch {
+  } catch (error) {
+    const text = `${error?.name || 'Error'}: ${error?.message || String(error)}`.slice(0, 320);
+    h.diag.offerErrors.push(text);
+    recordHostDiag(h, `RTCPeerConnection failed: ${text}`);
     toast("Couldn't start the media connection in this browser.");
     return;
   }
@@ -446,15 +593,26 @@ async function createHostOffer(h) {
 
   pc.onicecandidate = (event) => {
     if (!event.candidate || h.pc !== pc) return;
+    recordHostCandidate(h, event.candidate, 'local');
     sendMsg(conn, { type: 'ice', gen, from: 'host', candidate: event.candidate.toJSON() });
   };
   pc.onconnectionstatechange = () => handleHostPcState(h, pc);
+  pc.oniceconnectionstatechange = () => {
+    if (h.pc !== pc) return;
+    h.diag.iceStates.push(pc.iceConnectionState);
+    if (h.diag.iceStates.length > 20) h.diag.iceStates.shift();
+    recordHostDiag(h, `ice ${pc.iceConnectionState}`);
+  };
 
   try {
     const offer = await pc.createOffer();
     if (h.pc !== pc || h.viewerConn !== conn || !h.active) return;
     await pc.setLocalDescription({ type: 'offer', sdp: preferOpusStereo(offer.sdp) });
-  } catch {
+  } catch (error) {
+    const text = `${error?.name || 'Error'}: ${error?.message || String(error)}`.slice(0, 320);
+    h.diag.offerErrors.push(text);
+    if (h.diag.offerErrors.length > 5) h.diag.offerErrors.shift();
+    recordHostDiag(h, `offer failed: ${text}`);
     if (h.pc === pc) {
       closeHostPc(h, { stopDeviceMedia: false, resetViewerState: false });
       refreshHostChrome(h);
@@ -482,10 +640,18 @@ async function createHostOffer(h) {
 async function handleAnswer(h, msg) {
   const pc = h.pc;
   if (!pc || msg.gen !== h.pcGen) return;
-  if (pc.signalingState !== 'have-local-offer') return;
+  if (pc.signalingState !== 'have-local-offer') {
+    recordHostDiag(h, `answer ignored gen ${msg.gen} (signalingState ${pc.signalingState})`);
+    return;
+  }
   try {
     await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
-  } catch {
+    recordHostDiag(h, `answer accepted gen ${msg.gen}`);
+  } catch (error) {
+    const text = `${error?.name || 'Error'}: ${error?.message || String(error)}`.slice(0, 320);
+    h.diag.answerErrors.push(text);
+    if (h.diag.answerErrors.length > 5) h.diag.answerErrors.shift();
+    recordHostDiag(h, `answer failed gen ${msg.gen}: ${text}`);
     if (h.pc === pc && h.sharing && h.viewerConn?.open) createHostOffer(h);
     return;
   }
@@ -498,24 +664,27 @@ async function handleAnswer(h, msg) {
 function handleHostPcState(h, pc) {
   if (h.pc !== pc) return;
   const state = pc.connectionState;
+  h.diag.pcStates.push(state);
+  if (h.diag.pcStates.length > 20) h.diag.pcStates.shift();
+  recordHostDiag(h, `pc ${state} (ice ${pc.iceConnectionState})`);
   if (state === 'connected') {
     clearTimeout(h.pcDisconnectTimer);
     h.pcDisconnectTimer = null;
     if (!h.statsTimer) startHostStats(h, pc);
   } else if (state === 'disconnected') {
+    captureHostPcStats(h, pc);
     if (!h.pcDisconnectTimer) {
       h.pcDisconnectTimer = setTimeout(() => {
         h.pcDisconnectTimer = null;
-        if (h.pc === pc && pc.connectionState !== 'connected' && h.sharing && h.viewerConn?.open) {
-          createHostOffer(h);
-        }
+        if (h.pc === pc && pc.connectionState !== 'connected') retryHostOffer(h, pc);
       }, 2500);
     }
   } else if (state === 'failed') {
+    captureHostPcStats(h, pc);
     clearTimeout(h.pcDisconnectTimer);
-    h.pcDisconnectTimer = null;
-    setTimeout(() => {
-      if (h.pc === pc && h.sharing && h.viewerConn?.open) createHostOffer(h);
+    h.pcDisconnectTimer = setTimeout(() => {
+      h.pcDisconnectTimer = null;
+      if (h.pc === pc && pc.connectionState !== 'connected') retryHostOffer(h, pc);
     }, 300);
   }
   refreshHostChrome(h);
@@ -536,6 +705,7 @@ function closeHostPc(h, { stopDeviceMedia = false, resetViewerState = false } = 
   if (pc) {
     pc.onicecandidate = null;
     pc.onconnectionstatechange = null;
+    pc.oniceconnectionstatechange = null;
     pc.ontrack = null;
     try {
       pc.close();
@@ -698,6 +868,9 @@ function refreshHostChrome(h) {
   } else if (pcConnected) {
     tone = 'ok';
     text = 'Live';
+  } else if (h.connectFailed) {
+    tone = 'error';
+    text = "Couldn't connect";
   } else {
     tone = 'waiting';
     text = 'Connecting…';
@@ -739,6 +912,9 @@ function refreshHostStageUi(h) {
   } else if (connected) {
     dockState = 'ok';
     dockLabel = 'Live with her';
+  } else if (h.connectFailed) {
+    dockState = 'error';
+    dockLabel = "Couldn't connect";
   } else if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')) {
     dockState = 'waiting';
     dockLabel = 'Reconnecting…';
@@ -751,7 +927,9 @@ function refreshHostStageUi(h) {
       "She hasn't joined yet. Your screen is being captured — it will appear on her phone as soon as she opens the link.";
     els.hostViewerNotice.hidden = false;
   } else if (h.sharing && viewer && !connected) {
-    els.hostViewerNoticeText.textContent = 'Connecting to her phone…';
+    els.hostViewerNoticeText.textContent = h.connectFailed
+      ? `Couldn't start the video connection. Stop sharing and share again. Details: ${formatHostDiagShort(h)}`
+      : 'Connecting to her phone…';
     els.hostViewerNotice.hidden = false;
   } else {
     els.hostViewerNotice.hidden = true;
@@ -760,6 +938,7 @@ function refreshHostStageUi(h) {
   let quality = '—';
   if (viewer) {
     if (connected) quality = h.qualityText || 'Measuring…';
+    else if (h.connectFailed) quality = 'Failed';
     else if (pc && pc.connectionState === 'failed') quality = 'Reconnecting…';
     else quality = 'Connecting…';
   }
@@ -875,6 +1054,8 @@ function stopSharing(h) {
   h.sharing = false;
   h.screenStream = null;
   h.screenHasAudio = false;
+  h.connectFailed = false;
+  h.diag.autoRestarts = [];
   sendMsg(h.viewerConn, { type: 'share-stop' });
   closeHostPc(h, { stopDeviceMedia: true, resetViewerState: true });
   stopStream(stream);

@@ -46,6 +46,7 @@ const els = {
   viewerText: $('viewerText'),
   viewerErrorActions: $('viewerErrorActions'),
   viewerRetryBtn: $('viewerRetryBtn'),
+  viewerDiag: $('viewerDiag'),
   viewerTip: $('viewerTip'),
 
   viewerStage: $('viewerStage'),
@@ -73,6 +74,8 @@ const MAX_ATTEMPTS = 4;
 const RETRY_DELAYS = [1000, 1600, 2400];
 const DEFAULT_TIP = 'Tip: keep this page open — the movie starts the moment they share.';
 const OFFER_TIMEOUT_MS = 4500;
+const MAX_MEDIA_RESTARTS = 5;
+const MEDIA_RESTART_WINDOW_MS = 15000;
 
 export function startViewer(code, getIceServers, options = {}) {
   const v = {
@@ -130,6 +133,21 @@ export function startViewer(code, getIceServers, options = {}) {
     statsPrevFrames: null,
     lastBps: null,
     qualityText: '',
+
+    // Connection diagnostics (shown only if the media connection keeps failing)
+    diag: {
+      startedAt: performance.now(),
+      events: [],
+      offers: 0,
+      offerErrors: [],
+      pcStates: [],
+      iceStates: [],
+      localCandidates: {},
+      remoteCandidates: {},
+      restarts: [],
+      transportDrops: 0,
+      lastStats: '',
+    },
   };
 
   setupViewerDom(v);
@@ -185,6 +203,104 @@ export function destroyViewer(v) {
   els.viewerPanel.hidden = true;
   els.viewerNoAudioNotice.hidden = true;
   document.body.classList.remove('viewer-watching');
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Diagnostics                                                                */
+/* -------------------------------------------------------------------------- */
+
+function recordViewerDiag(v, text) {
+  const diag = v.diag;
+  diag.events.push({ at: Math.round(performance.now() - diag.startedAt), text });
+  if (diag.events.length > 60) diag.events.shift();
+  try {
+    console.debug(`[reelroom:viewer] ${text}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+function recordViewerCandidate(v, candidate, side) {
+  const raw = typeof candidate === 'string' ? candidate : candidate?.candidate || '';
+  const match = /\btyp\s+(\w+)/.exec(raw);
+  const type = match ? match[1] : 'unknown';
+  const bucket = side === 'local' ? v.diag.localCandidates : v.diag.remoteCandidates;
+  bucket[type] = (bucket[type] || 0) + 1;
+}
+
+function formatCandidateCounts(bucket) {
+  const entries = Object.entries(bucket || {});
+  return entries.length ? entries.map(([type, count]) => `${type}:${count}`).join(' ') : 'none';
+}
+
+function captureViewerPcStats(v, pc) {
+  if (!pc?.getStats) return;
+  pc.getStats()
+    .then((report) => {
+      if (!v.active) return;
+      const candidates = new Map();
+      const pairs = [];
+      report.forEach((stat) => {
+        if (stat.type === 'local-candidate' || stat.type === 'remote-candidate') {
+          candidates.set(
+            stat.id,
+            `${stat.type === 'local-candidate' ? 'L' : 'R'}:${stat.candidateType || '?'}:${stat.protocol || '?'}`,
+          );
+        }
+      });
+      report.forEach((stat) => {
+        if (stat.type !== 'candidate-pair') return;
+        const local = candidates.get(stat.localCandidateId) || '?';
+        const remote = candidates.get(stat.remoteCandidateId) || '?';
+        pairs.push(`${stat.state || '?'}${stat.nominated ? '*' : ''}(${local}<->${remote})`);
+      });
+      v.diag.lastStats = pairs.length ? `pairs ${pairs.slice(0, 6).join(', ')}` : 'no candidate pairs yet';
+    })
+    .catch(() => {});
+}
+
+function formatViewerDiag(v) {
+  const diag = v.diag;
+  const lines = [];
+  lines.push(`offers: ${diag.offers}`);
+  if (diag.offerErrors.length) lines.push(`offer errors: ${diag.offerErrors.slice(-2).join(' | ')}`);
+  lines.push(`pc states: ${diag.pcStates.slice(-8).join(' → ') || 'none'}`);
+  lines.push(`ice states: ${diag.iceStates.slice(-8).join(' → ') || 'none'}`);
+  lines.push(
+    `candidates: local ${formatCandidateCounts(diag.localCandidates)}; remote ${formatCandidateCounts(diag.remoteCandidates)}`,
+  );
+  lines.push(`media restarts (15s window): ${diag.restarts.length}; transport drops: ${diag.transportDrops}`);
+  if (diag.lastStats) lines.push(`stats: ${diag.lastStats}`);
+  if (diag.events.length) {
+    lines.push(
+      `events: ${diag.events
+        .slice(-10)
+        .map((event) => `+${(event.at / 1000).toFixed(1)}s ${event.text}`)
+        .join(' | ')}`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function showViewerMediaFailure(v) {
+  if (!v.active) return;
+  recordViewerDiag(v, 'stopped retrying after repeated media failures');
+  const detail = formatViewerDiag(v);
+  try {
+    console.error(`[reelroom:viewer] media connection failed\n${detail}`);
+  } catch {
+    /* ignore */
+  }
+  v.phase = 'error';
+  closeViewerPc(v, { stopLocalMedia: true });
+  setViewerPanel(v, 'error', {
+    title: 'Video connection failed',
+    text: 'The video connection kept dropping. Make sure both devices have internet, then tap Try again. If it still fails, show or send the details below.',
+  });
+  setPill('error', 'Connection failed');
+  els.viewerRetryBtn.hidden = false;
+  els.viewerDiag.textContent = detail;
+  els.viewerDiag.hidden = false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -314,6 +430,7 @@ function onViewerConnected(v, conn) {
   const returning = v.everConnected;
   v.everConnected = true;
   v.connOpen = true;
+  recordViewerDiag(v, returning ? 'data connection re-opened' : 'data connection opened');
   // A fresh DataConnection only carries offers created after this hello. Reset
   // the generation floor so a reloaded host (whose counter restarts at 1) works.
   v.gen = 0;
@@ -368,6 +485,8 @@ function scheduleOfferTimeout(v) {
  */
 function onTransportLost(v) {
   if (!v.active || v.phase === 'error' || v.retryTimer) return;
+  v.diag.transportDrops += 1;
+  recordViewerDiag(v, `transport lost (phase ${v.phase}, attempts ${v.attempts + 1})`);
   const everConnected = v.everConnected;
   const keepStage = v.watching;
   teardownTransport(v);
@@ -430,6 +549,12 @@ function showViewerError(v, kind) {
 function retryViewer(v) {
   if (!v.active || v.phase !== 'error') return;
   v.attempts = 0;
+  v.diag.offerErrors = [];
+  v.diag.restarts = [];
+  v.diag.pcStates = [];
+  v.diag.iceStates = [];
+  v.diag.lastStats = '';
+  recordViewerDiag(v, 'manual retry');
   els.viewerRetryBtn.hidden = false;
   clearTimeout(v.retryTimer);
   v.retryTimer = null;
@@ -485,6 +610,7 @@ function enqueueOrAddRemoteIce(v, msg) {
   const pc = v.pc;
   if (!pc) return;
   if (Number(msg.gen) !== v.pcGen) return;
+  recordViewerCandidate(v, msg.candidate, 'remote');
   if (!pc.remoteDescription) {
     v.iceQueue.push({ gen: Number(msg.gen), candidate: msg.candidate });
     return;
@@ -516,6 +642,8 @@ async function handleOffer(v, msg) {
   v.gen = gen;
   const conn = v.conn;
   if (!conn || conn.open === false) return;
+  v.diag.offers += 1;
+  recordViewerDiag(v, `offer #${v.diag.offers} gen ${gen} received (audio=${msg.hasAudio !== false})`);
 
   clearTimeout(v.offerTimeout);
   v.offerTimeout = null;
@@ -557,9 +685,16 @@ async function handleOffer(v, msg) {
 
   pc.onicecandidate = (event) => {
     if (!event.candidate || v.pc !== pc) return;
+    recordViewerCandidate(v, event.candidate, 'local');
     sendMsg(conn, { type: 'ice', gen, from: 'viewer', candidate: event.candidate.toJSON() });
   };
   pc.onconnectionstatechange = () => handleViewerPcState(v, pc);
+  pc.oniceconnectionstatechange = () => {
+    if (v.pc !== pc) return;
+    v.diag.iceStates.push(pc.iceConnectionState);
+    if (v.diag.iceStates.length > 20) v.diag.iceStates.shift();
+    recordViewerDiag(v, `ice ${pc.iceConnectionState}`);
+  };
 
   try {
     await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
@@ -594,8 +729,12 @@ async function handleOffer(v, msg) {
     sendMsg(conn, { type: 'answer', gen, sdp: pc.localDescription.sdp });
     updateViewerControls(v);
     tryPlayViewerMedia(v);
-  } catch {
+  } catch (error) {
     if (v.pc !== pc || !v.active) return;
+    const text = `${error?.name || 'Error'}: ${error?.message || String(error)}`.slice(0, 320);
+    v.diag.offerErrors.push(text);
+    if (v.diag.offerErrors.length > 5) v.diag.offerErrors.shift();
+    recordViewerDiag(v, `offer failed: ${text}`);
     closeViewerPc(v, { stopLocalMedia: false });
     requestMediaRestart(v, null);
   }
@@ -635,6 +774,9 @@ function wireViewerRemoteTracks(v, pc, tx) {
 function handleViewerPcState(v, pc) {
   if (v.pc !== pc || !v.active) return;
   const state = pc.connectionState;
+  v.diag.pcStates.push(state);
+  if (v.diag.pcStates.length > 20) v.diag.pcStates.shift();
+  recordViewerDiag(v, `pc ${state} (ice ${pc.iceConnectionState})`);
   if (state === 'connected') {
     clearTimeout(v.pcRestartTimer);
     v.pcRestartTimer = null;
@@ -643,6 +785,7 @@ function handleViewerPcState(v, pc) {
     if (!v.statsTimer) startViewerStats(v, pc);
     if (v.reconnecting) tryPlayViewerMedia(v);
   } else if (state === 'disconnected' || state === 'failed') {
+    captureViewerPcStats(v, pc);
     if (v.pcRestartTimer) return;
     v.pcRestartTimer = setTimeout(
       () => {
@@ -664,6 +807,17 @@ function requestMediaRestart(v, pc) {
     onTransportLost(v);
     return;
   }
+  const now = performance.now();
+  v.diag.restarts = v.diag.restarts.filter((at) => now - at < MEDIA_RESTART_WINDOW_MS);
+  v.diag.restarts.push(now);
+  if (v.diag.restarts.length > MAX_MEDIA_RESTARTS) {
+    showViewerMediaFailure(v);
+    return;
+  }
+  recordViewerDiag(
+    v,
+    `media restart #${v.diag.restarts.length}${pc ? ` (pc ${pc.connectionState}, ice ${pc.iceConnectionState})` : ' (offer failed)'}`,
+  );
   v.reconnecting = true;
   showViewerBuffering(v, 'Reconnecting…');
   setViewerLive('reconnecting', 'Reconnecting…');
@@ -695,6 +849,7 @@ function closeViewerPc(v, { stopLocalMedia = true } = {}) {
   if (pc) {
     pc.onicecandidate = null;
     pc.onconnectionstatechange = null;
+    pc.oniceconnectionstatechange = null;
     pc.ontrack = null;
     try {
       pc.close();
@@ -1007,6 +1162,8 @@ function setViewerPanel(v, mode, { title, text, tip } = {}) {
   els.viewerTip.textContent = tip || DEFAULT_TIP;
   els.viewerTip.hidden = mode === 'error';
   els.viewerErrorActions.hidden = mode !== 'error';
+  els.viewerDiag.hidden = true;
+  els.viewerDiag.textContent = '';
   els.tapOverlay.hidden = true;
   els.viewerBuffering.hidden = true;
   els.viewerBufferingText.textContent = 'Tuning in…';

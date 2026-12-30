@@ -1,5 +1,6 @@
 // Small, dependency-free helpers shared by the browser app and the tests.
 
+export const APP_RELEASE = 'v6';
 export const ROOM_CODE_LENGTH = 6;
 // No 0/O or 1/I, to keep codes easy to read aloud.
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

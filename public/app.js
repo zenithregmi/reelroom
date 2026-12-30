@@ -7,10 +7,10 @@ import {
   isValidRoomCode,
   normalizeRoomCode,
   parseIceServersPayload,
-} from './js/core.js';
-import { destroyHost, startHost } from './js/host.js';
-import { destroyViewer, startViewer } from './js/viewer.js';
-import { $, copyText, exitFullscreenIfAny, flashLabel, toast } from './js/ui.js';
+} from './js/core.js?v=6';
+import { destroyHost, startHost } from './js/host.js?v=6';
+import { destroyViewer, startViewer } from './js/viewer.js?v=6';
+import { $, copyText, exitFullscreenIfAny, flashLabel, toast } from './js/ui.js?v=6';
 
 const el = {
   viewHome: $('viewHome'),
@@ -237,7 +237,7 @@ function joinRoom() {
 async function copyInvite() {
   const code = session?.code;
   if (!code) return;
-  const link = `${location.origin}${location.pathname}#${code}`;
+  const link = `${location.origin}${location.pathname}${location.search}#${code}`;
   const ok = await copyText(link);
   if (ok) {
     flashLabel(el.headerCopyLabel, 'Copied!');

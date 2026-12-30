@@ -12,7 +12,7 @@ export function setIcon(button, iconId) {
 }
 
 export function inviteLink(code) {
-  return `${location.origin}${location.pathname}#${code}`;
+  return `${location.origin}${location.pathname}${location.search}#${code}`;
 }
 
 export function sendMsg(conn, msg) {

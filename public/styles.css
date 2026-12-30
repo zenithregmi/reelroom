@@ -990,6 +990,15 @@ body.route-room #mainContent {
   display: none;
 }
 
+.host-diag {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  background: rgba(8, 8, 11, 0.88);
+  color: #d6d1c6;
+  font-size: 0.7rem;
+}
+
 .viewer-card[data-mode="error"] .viewer-tip {
   display: none;
 }

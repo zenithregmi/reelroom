@@ -3,15 +3,17 @@
 // camera / mic back. One `viewer` object per room visit.
 
 import {
+  APP_RELEASE,
   BITRATE,
   cameraErrorMessage,
   computeBitrate,
   formatQuality,
+  hasTurnServer,
   hostPeerId,
   micErrorMessage,
   pickInboundMovieStat,
   preferOpusStereo,
-} from './core.js';
+} from './core.js?v=6';
 import {
   applyCodecPreferences,
   captureCamera,
@@ -19,9 +21,10 @@ import {
   stopStream,
   tuneAudioSender,
   tuneCameraSender,
-} from './rtc.js';
+} from './rtc.js?v=6';
 import {
   $,
+  copyText,
   destroyPeer,
   exitFullscreenIfAny,
   sendMsg,
@@ -29,7 +32,7 @@ import {
   setPill,
   toast,
   updateQualityText,
-} from './ui.js';
+} from './ui.js?v=6';
 
 const els = {
   viewHome: $('viewHome'),
@@ -46,6 +49,7 @@ const els = {
   viewerText: $('viewerText'),
   viewerErrorActions: $('viewerErrorActions'),
   viewerRetryBtn: $('viewerRetryBtn'),
+  viewerCopyDiagBtn: $('viewerCopyDiagBtn'),
   viewerDiag: $('viewerDiag'),
   viewerTip: $('viewerTip'),
 
@@ -105,6 +109,7 @@ export function startViewer(code, getIceServers, options = {}) {
     tx: null,
     iceQueue: [],
     pcRestartTimer: null,
+    connectTimer: null,
     mediaRestartTimeout: null,
     reconnecting: false,
     remoteMovie: null,
@@ -140,12 +145,15 @@ export function startViewer(code, getIceServers, options = {}) {
       events: [],
       offers: 0,
       offerErrors: [],
+      peerErrors: [],
+      iceErrors: [],
       pcStates: [],
       iceStates: [],
       localCandidates: {},
       remoteCandidates: {},
       restarts: [],
       transportDrops: 0,
+      hadTurn: false,
       lastStats: '',
     },
   };
@@ -165,6 +173,7 @@ export function startViewer(code, getIceServers, options = {}) {
     .then((servers) => {
       if (!v.active) return;
       v.iceServers = servers || [];
+      v.diag.hadTurn = hasTurnServer(v.iceServers);
       beginConnectAttempt(v);
     })
     .catch(() => {
@@ -262,8 +271,12 @@ function captureViewerPcStats(v, pc) {
 function formatViewerDiag(v) {
   const diag = v.diag;
   const lines = [];
+  lines.push(`build ${APP_RELEASE} · secure ${window.isSecureContext} · turn ${diag.hadTurn ? 'yes' : 'no'}`);
+  lines.push(`device: ${navigator.userAgent}`);
   lines.push(`offers: ${diag.offers}`);
   if (diag.offerErrors.length) lines.push(`offer errors: ${diag.offerErrors.slice(-2).join(' | ')}`);
+  if (diag.peerErrors.length) lines.push(`signalling errors: ${diag.peerErrors.slice(-3).join(' | ')}`);
+  if (diag.iceErrors.length) lines.push(`ice server errors: ${diag.iceErrors.slice(-3).join(' | ')}`);
   lines.push(`pc states: ${diag.pcStates.slice(-8).join(' → ') || 'none'}`);
   lines.push(`ice states: ${diag.iceStates.slice(-8).join(' → ') || 'none'}`);
   lines.push(
@@ -282,6 +295,44 @@ function formatViewerDiag(v) {
   return lines.join('\n');
 }
 
+function showViewerDiag(v, detail) {
+  els.viewerDiag.textContent = detail;
+  els.viewerDiag.hidden = false;
+  els.viewerCopyDiagBtn.hidden = false;
+}
+
+function resetViewerDiag(v) {
+  const diag = v.diag;
+  diag.startedAt = performance.now();
+  diag.events = [];
+  diag.offers = 0;
+  diag.offerErrors = [];
+  diag.peerErrors = [];
+  diag.iceErrors = [];
+  diag.pcStates = [];
+  diag.iceStates = [];
+  diag.localCandidates = {};
+  diag.remoteCandidates = {};
+  diag.restarts = [];
+  diag.transportDrops = 0;
+  diag.lastStats = '';
+}
+
+function recordViewerPeerError(v, error) {
+  const text = `${error?.type || error?.name || 'error'}: ${error?.message || String(error || '')}`.slice(0, 220);
+  v.diag.peerErrors.push(text);
+  if (v.diag.peerErrors.length > 6) v.diag.peerErrors.shift();
+  recordViewerDiag(v, `signalling error: ${text}`);
+}
+
+function recordViewerIceError(v, event) {
+  const text = `${event?.errorCode ?? '?'} ${event?.errorText || ''} ${event?.url || ''}`.trim().slice(0, 220);
+  if (!text) return;
+  v.diag.iceErrors.push(text);
+  if (v.diag.iceErrors.length > 6) v.diag.iceErrors.shift();
+  recordViewerDiag(v, `ice server error: ${text}`);
+}
+
 function showViewerMediaFailure(v) {
   if (!v.active) return;
   recordViewerDiag(v, 'stopped retrying after repeated media failures');
@@ -295,12 +346,11 @@ function showViewerMediaFailure(v) {
   closeViewerPc(v, { stopLocalMedia: true });
   setViewerPanel(v, 'error', {
     title: 'Video connection failed',
-    text: 'The video connection kept dropping. Make sure both devices have internet, then tap Try again. If it still fails, show or send the details below.',
+    text: 'The video connection kept dropping. Make sure both devices have internet, then tap Try again. If it still fails, send the details below.',
   });
   setPill('error', 'Connection failed');
   els.viewerRetryBtn.hidden = false;
-  els.viewerDiag.textContent = detail;
-  els.viewerDiag.hidden = false;
+  showViewerDiag(v, detail);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -370,13 +420,17 @@ function beginConnectAttempt(v) {
     conn.on('close', () => {
       if (v.conn === conn) onTransportLost(v);
     });
-    conn.on('error', () => {
-      if (v.conn === conn) onTransportLost(v);
+    conn.on('error', (err) => {
+      if (v.conn === conn) {
+        recordViewerPeerError(v, err);
+        onTransportLost(v);
+      }
     });
   });
 
   peer.on('error', (err) => {
     if (v.peer !== peer || !v.active) return;
+    recordViewerPeerError(v, err);
     if (v.connOpen) {
       // The call rides on the DataConnection; just try to restore signalling.
       try {
@@ -527,6 +581,8 @@ function onTransportLost(v) {
 }
 
 function showViewerError(v, kind) {
+  recordViewerDiag(v, `stopped reconnecting (${kind})`);
+  const detail = formatViewerDiag(v);
   v.phase = 'error';
   clearTimeout(v.retryTimer);
   v.retryTimer = null;
@@ -544,16 +600,13 @@ function showViewerError(v, kind) {
     });
     setPill('error', 'Offline');
   }
+  showViewerDiag(v, detail);
 }
 
 function retryViewer(v) {
   if (!v.active || v.phase !== 'error') return;
   v.attempts = 0;
-  v.diag.offerErrors = [];
-  v.diag.restarts = [];
-  v.diag.pcStates = [];
-  v.diag.iceStates = [];
-  v.diag.lastStats = '';
+  resetViewerDiag(v);
   recordViewerDiag(v, 'manual retry');
   els.viewerRetryBtn.hidden = false;
   clearTimeout(v.retryTimer);
@@ -601,9 +654,29 @@ function handleHostMessage(v, msg) {
     case 'share-stop':
       if (v.watching) onShareStopped(v);
       break;
+    case 'replaced':
+      onViewerReplaced(v);
+      break;
     default:
       break;
   }
+}
+
+function onViewerReplaced(v) {
+  if (!v.active) return;
+  recordViewerDiag(v, 'replaced by another viewer tab');
+  clearTimeout(v.retryTimer);
+  v.retryTimer = null;
+  teardownTransport(v);
+  closeViewerPc(v, { stopLocalMedia: true });
+  v.connOpen = false;
+  v.phase = 'error';
+  setViewerPanel(v, 'error', {
+    title: 'Room open in another tab',
+    text: `Room ${v.code} is already open in another tab or window. Only one viewer can watch at a time — close the other one, then tap Try again.`,
+  });
+  setPill('error', 'Opened elsewhere');
+  els.viewerRetryBtn.hidden = false;
 }
 
 function enqueueOrAddRemoteIce(v, msg) {
@@ -695,6 +768,9 @@ async function handleOffer(v, msg) {
     if (v.diag.iceStates.length > 20) v.diag.iceStates.shift();
     recordViewerDiag(v, `ice ${pc.iceConnectionState}`);
   };
+  pc.onicecandidateerror = (event) => {
+    if (v.pc === pc) recordViewerIceError(v, event);
+  };
 
   try {
     await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
@@ -727,6 +803,14 @@ async function handleOffer(v, msg) {
     tuneAudioSender(tx[5].sender, BITRATE.mic);
 
     sendMsg(conn, { type: 'answer', gen, sdp: pc.localDescription.sdp });
+    clearTimeout(v.connectTimer);
+    v.connectTimer = setTimeout(() => {
+      v.connectTimer = null;
+      if (!v.active || v.pc !== pc || v.phase !== 'watching' || pc.connectionState === 'connected') return;
+      captureViewerPcStats(v, pc);
+      recordViewerDiag(v, `connection timed out after 15s (pc ${pc.connectionState}, ice ${pc.iceConnectionState})`);
+      requestMediaRestart(v, pc);
+    }, 15000);
     updateViewerControls(v);
     tryPlayViewerMedia(v);
   } catch (error) {
@@ -780,6 +864,8 @@ function handleViewerPcState(v, pc) {
   if (state === 'connected') {
     clearTimeout(v.pcRestartTimer);
     v.pcRestartTimer = null;
+    clearTimeout(v.connectTimer);
+    v.connectTimer = null;
     clearTimeout(v.mediaRestartTimeout);
     v.mediaRestartTimeout = null;
     if (!v.statsTimer) startViewerStats(v, pc);
@@ -834,6 +920,8 @@ function requestMediaRestart(v, pc) {
 function closeViewerPc(v, { stopLocalMedia = true } = {}) {
   clearTimeout(v.pcRestartTimer);
   v.pcRestartTimer = null;
+  clearTimeout(v.connectTimer);
+  v.connectTimer = null;
   clearTimeout(v.mediaRestartTimeout);
   v.mediaRestartTimeout = null;
   stopViewerStats(v);
@@ -848,6 +936,7 @@ function closeViewerPc(v, { stopLocalMedia = true } = {}) {
   v.qualityText = '';
   if (pc) {
     pc.onicecandidate = null;
+    pc.onicecandidateerror = null;
     pc.onconnectionstatechange = null;
     pc.oniceconnectionstatechange = null;
     pc.ontrack = null;
@@ -1164,6 +1253,7 @@ function setViewerPanel(v, mode, { title, text, tip } = {}) {
   els.viewerErrorActions.hidden = mode !== 'error';
   els.viewerDiag.hidden = true;
   els.viewerDiag.textContent = '';
+  if (els.viewerCopyDiagBtn) els.viewerCopyDiagBtn.hidden = true;
   els.tapOverlay.hidden = true;
   els.viewerBuffering.hidden = true;
   els.viewerBufferingText.textContent = 'Tuning in…';
@@ -1261,6 +1351,9 @@ function setupViewerDom(v) {
   els.viewerQuality.textContent = 'Connecting…';
   els.viewerErrorActions.hidden = true;
   els.viewerRetryBtn.hidden = false;
+  if (els.viewerCopyDiagBtn) els.viewerCopyDiagBtn.hidden = true;
+  els.viewerDiag.hidden = true;
+  els.viewerDiag.textContent = '';
   els.viewerFullscreenBtn.disabled = typeof els.viewerStage.requestFullscreen !== 'function';
   updateFullscreenButton();
 }
@@ -1330,6 +1423,17 @@ function releaseWakeLock(v) {
 function bindViewerUi(v) {
   const { signal } = v.abort;
   els.viewerRetryBtn.addEventListener('click', () => retryViewer(v), { signal });
+  els.viewerCopyDiagBtn?.addEventListener(
+    'click',
+    () => {
+      const text = els.viewerDiag.textContent || '';
+      if (!text) return;
+      copyText(text).then((ok) => {
+        toast(ok ? 'Details copied' : 'Copy failed — select the details and copy them manually.', 2600);
+      });
+    },
+    { signal },
+  );
   els.viewerCamBtn.addEventListener(
     'click',
     () => {

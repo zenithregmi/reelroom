@@ -7,7 +7,7 @@
   <meta name="description" content="A private watch room for two. Share your screen and audio with her phone, in the quality you see.">
   <title>Reelroom — Watch together</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=6">
 </head>
 <body class="route-home">
 
@@ -184,6 +184,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
               <span id="hostViewerNoticeText"></span>
             </div>
+            <pre id="hostDiag" class="diag-box host-diag" hidden></pre>
 
             <div class="host-dock">
               <div class="host-dock-info">
@@ -223,6 +224,7 @@
           <p id="viewerText" class="lobby-lede">Looking for the host. This only takes a second.</p>
           <div id="viewerErrorActions" class="viewer-actions" hidden>
             <button id="viewerRetryBtn" class="btn btn-primary" type="button">Try again</button>
+            <button id="viewerCopyDiagBtn" class="btn btn-secondary" type="button" hidden>Copy details</button>
             <button class="btn btn-ghost" type="button" data-home>Back home</button>
           </div>
           <pre id="viewerDiag" class="diag-box" hidden></pre>
@@ -300,7 +302,7 @@
 
   <audio id="viewerHostVoice" autoplay></audio>
 
-  <script src="./vendor/peerjs.min.js"></script>
-  <script type="module" src="./app.js"></script>
+  <script src="./vendor/peerjs.min.js?v=6"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
